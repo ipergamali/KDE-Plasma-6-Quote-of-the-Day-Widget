@@ -1,0 +1,16 @@
+{
+  "KPackageStructure": "Plasma/Applet",
+  "KPackage": { "FormatVersion": 1 },
+  "KPlugin": {
+    "Id": "quote-of-the-day",
+    "Name": "Quote of the Day",
+    "Description": "Displays a daily inspirational quote from Gnomikologikon.gr",
+    "Icon": "dialog-information",
+    "Authors": [{ "Name": "Joanne Pergamali", "Email": "ioannapergamali@gmail.com" }],
+    "Version": "1.0.0",
+    "Category": "Education",
+    "License": "GPL-3.0"
+  },
+  "X-Plasma-API-Minimum-Version": "6.0",
+  "X-Plasma-MainScript": "ui/main.qml"
+}
