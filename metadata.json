@@ -5,7 +5,7 @@
     "Id": "quote-of-the-day",
     "Name": "Quote of the Day",
     "Description": "Displays a daily inspirational quote from Gnomikologikon.gr",
-    "Icon": "dialog-information",
+    "Icon": "qoad-logo",
     "Authors": [{ "Name": "Joanne Pergamali", "Email": "ioannapergamali@gmail.com" }],
     "Version": "1.0.0",
     "Category": "Education",
