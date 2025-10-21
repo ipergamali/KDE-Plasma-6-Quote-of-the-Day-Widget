@@ -46,6 +46,43 @@ LAST_QUOTE_FILE = user_cache_dir() / "last_quote.json"
 class QuoteEntry:
     quote: str
     author: Optional[str]
+    translation: Optional[str] = None
+
+
+FALLBACK_QUOTES = [
+    QuoteEntry("Alea iacta est.", "Gaius Iulius Caesar", "Ο κύβος ερρίφθη."),
+    QuoteEntry("Carpe diem.", "Quintus Horatius Flaccus", "Άδραξε τη μέρα."),
+    QuoteEntry("Fortes fortuna adiuvat.", "Terence", "Η τύχη βοηθά τους τολμηρούς."),
+    QuoteEntry("Mens agitat molem.", "Vergilius", "Ο νους κινεί την ύλη."),
+    QuoteEntry("Nosce te ipsum.", "Oracle of Delphi", "Γνώθι σαυτόν."),
+    QuoteEntry("Per aspera ad astra.", "Seneca", "Μέσα από τις δυσκολίες στα άστρα."),
+    QuoteEntry("Tempus fugit.", "Vergilius", "Ο χρόνος φεύγει."),
+]
+
+
+def _fallback_translation_for_quote(quote: str) -> Optional[str]:
+    canonical = _normalise(quote)
+    for entry in FALLBACK_QUOTES:
+        if _normalise(entry.quote).lower() == canonical.lower():
+            return entry.translation
+    return None
+
+
+def _ensure_translation(payload: Optional[dict]) -> bool:
+    """Add a translation field to the payload when possible.
+
+    Returns True if the payload was modified.
+    """
+    if not payload or payload.get("translation"):
+        return False
+    quote = payload.get("quote")
+    if not isinstance(quote, str):
+        return False
+    translation = _fallback_translation_for_quote(quote)
+    if translation:
+        payload["translation"] = translation
+        return True
+    return False
 
 
 class GnomikologikonParser(HTMLParser):
@@ -56,9 +93,11 @@ class GnomikologikonParser(HTMLParser):
         self._in_quote_cell = False
         self._collect_quote_text = False
         self._collect_author_text = False
+        self._collect_translation_text = False
         self._skip_data = False
         self._quote_buffer: List[str] = []
         self._author_buffer: List[str] = []
+        self._translation_buffer: List[str] = []
         self.quotes: List[QuoteEntry] = []
 
     def handle_starttag(self, tag: str, attrs) -> None:
@@ -67,8 +106,10 @@ class GnomikologikonParser(HTMLParser):
             self._in_quote_cell = True
             self._collect_quote_text = True
             self._collect_author_text = False
+            self._collect_translation_text = False
             self._quote_buffer.clear()
             self._author_buffer.clear()
+            self._translation_buffer.clear()
             return
 
         if tag in {"script", "style"}:
@@ -84,14 +125,22 @@ class GnomikologikonParser(HTMLParser):
             class_list = css_class.split()
             if "auth0" in class_list:
                 self._collect_author_text = True
+                self._collect_translation_text = False
             else:
                 self._collect_author_text = False
+                if any(cls.startswith("trans") for cls in class_list) or attrs_dict.get("lang") == "el":
+                    self._collect_translation_text = True
+                else:
+                    # Assume non-author paragraphs inside the quote cell hold translations.
+                    self._collect_translation_text = True
             self._collect_quote_text = False
         elif tag == "br":
             if self._collect_quote_text:
                 self._quote_buffer.append(" ")
             elif self._collect_author_text:
                 self._author_buffer.append(" ")
+            elif self._collect_translation_text:
+                self._translation_buffer.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
         if not self._in_quote_cell:
@@ -105,6 +154,8 @@ class GnomikologikonParser(HTMLParser):
             self._finalise_entry()
         elif tag == "p" and self._collect_author_text:
             self._collect_author_text = False
+        elif tag == "p" and self._collect_translation_text:
+            self._collect_translation_text = False
 
     def handle_data(self, data: str) -> None:
         if not self._in_quote_cell or self._skip_data:
@@ -117,24 +168,45 @@ class GnomikologikonParser(HTMLParser):
             self._quote_buffer.append(cleaned)
         elif self._collect_author_text:
             self._author_buffer.append(cleaned)
+        elif self._collect_translation_text:
+            self._translation_buffer.append(cleaned)
 
     def _finalise_entry(self) -> None:
         quote_text = _normalise(" ".join(self._quote_buffer))
         author_text = _normalise(" ".join(self._author_buffer))
+        translation_text = _normalise(" ".join(self._translation_buffer))
+        if translation_text and not _contains_greek_letters(translation_text):
+            translation_text = ""
         if quote_text:
-            self.quotes.append(QuoteEntry(quote=quote_text, author=author_text or None))
+            self.quotes.append(
+                QuoteEntry(
+                    quote=quote_text,
+                    author=author_text or None,
+                    translation=translation_text or None,
+                )
+            )
 
         self._in_quote_cell = False
         self._collect_quote_text = False
         self._collect_author_text = False
+        self._collect_translation_text = False
         self._skip_data = False
         self._quote_buffer.clear()
         self._author_buffer.clear()
+        self._translation_buffer.clear()
 
 
 def _normalise(text: str) -> str:
     text = unescape(text)
     return " ".join(text.split()).strip()
+
+
+def _contains_greek_letters(text: str) -> bool:
+    for char in text:
+        code_point = ord(char)
+        if 0x0370 <= code_point <= 0x03FF or 0x1F00 <= code_point <= 0x1FFF:
+            return True
+    return False
 
 
 def fetch_remote_quotes(timeout: float = 15.0) -> List[QuoteEntry]:
@@ -172,7 +244,14 @@ def store_quote(payload: dict) -> None:
         json.dump(payload, handler, ensure_ascii=False, indent=2)
 
 
-def build_payload(entry: QuoteEntry, *, date_str: str, cached: bool) -> dict:
+def build_payload(
+    entry: QuoteEntry,
+    *,
+    date_str: str,
+    cached: bool,
+    source: str = DATA_URL,
+    fallback: bool = False,
+) -> dict:
     now_iso = datetime.now(timezone.utc).isoformat()
     payload = {
         "quote": entry.quote,
@@ -180,8 +259,12 @@ def build_payload(entry: QuoteEntry, *, date_str: str, cached: bool) -> dict:
         "date": date_str,
         "cached": cached,
         "fetched_at": now_iso,
-        "source": DATA_URL,
+        "source": source,
     }
+    if entry.translation:
+        payload["translation"] = entry.translation
+    if fallback:
+        payload["fallback"] = True
     return payload
 
 
@@ -190,6 +273,8 @@ def select_quote(force_refresh: bool) -> dict:
     cached_payload = load_cached_quote()
 
     if cached_payload and not force_refresh and cached_payload.get("date") == today_str:
+        if _ensure_translation(cached_payload):
+            store_quote(cached_payload)
         cached_payload["cached"] = True
         return cached_payload
 
@@ -200,9 +285,22 @@ def select_quote(force_refresh: bool) -> dict:
         return payload
     except Exception as exc:  # noqa: BLE001
         if cached_payload:
+            if _ensure_translation(cached_payload):
+                store_quote(cached_payload)
             cached_payload["cached"] = True
             return cached_payload
-        raise RuntimeError(f"Failed to fetch remote quotes: {exc}") from exc
+        if FALLBACK_QUOTES:
+            fallback_entry = choose_quote(FALLBACK_QUOTES)
+            payload = build_payload(
+                fallback_entry,
+                date_str=today_str,
+                cached=True,
+                source="fallback",
+                fallback=True,
+            )
+            store_quote(payload)
+            return payload
+        raise RuntimeError(f"Failed to fetch remote quotes and no fallback available: {exc}") from exc
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -226,6 +324,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             "author": payload.get("author"),
             "date": payload.get("date"),
             "cached": payload.get("cached", False),
+            "fallback": payload.get("fallback", False),
+            "translation": payload.get("translation"),
         },
         ensure_ascii=False,
     )
